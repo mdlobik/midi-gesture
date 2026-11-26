@@ -32,7 +32,11 @@ class SteppedEngine(Engine):
 
 @pytest.fixture(scope="module")
 def app():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    from handfx.theme import STYLESHEET
+
+    a = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    a.setStyleSheet(STYLESHEET)
+    return a
 
 
 def test_window_runs_full_cycle(app, tmp_path):
@@ -71,6 +75,7 @@ def test_window_runs_full_cycle(app, tmp_path):
     for i in range(10):
         run(1 / 30, [HandObs("Right", (0.6 + 0.01 * i, 0.3), 0.15, 5)])
     assert eng.midi.sent  # real UI path produced MIDI
+    assert win.arm_btn.property("armed") is True
 
     # keyboard: mode 3 = delay; typing into a spin box must not switch modes
     from PySide6.QtTest import QTest

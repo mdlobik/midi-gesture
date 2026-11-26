@@ -55,29 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName("HandFX")
     app.setStyle("Fusion")
-    _dark_palette(app)
+    from handfx.theme import STYLESHEET
+
+    app.setStyleSheet(STYLESHEET)
     win = MainWindow(cfg, engine_factory, save_path=args.settings)
     win.resize(1500, 900)
     win.show()
     return app.exec()
 
-
-def _dark_palette(app) -> None:
-    from PySide6.QtGui import QColor, QPalette
-
-    pal = QPalette()
-    for role, col in (
-        (QPalette.Window, "#1e1e1e"),
-        (QPalette.WindowText, "#e6e6e6"),
-        (QPalette.Base, "#141414"),
-        (QPalette.AlternateBase, "#262626"),
-        (QPalette.Text, "#e6e6e6"),
-        (QPalette.Button, "#2d2d2d"),
-        (QPalette.ButtonText, "#e6e6e6"),
-        (QPalette.Highlight, "#2b5d9e"),
-        (QPalette.HighlightedText, "#ffffff"),
-        (QPalette.ToolTipBase, "#2d2d2d"),
-        (QPalette.ToolTipText, "#e6e6e6"),
-    ):
-        pal.setColor(role, QColor(col))
-    app.setPalette(pal)

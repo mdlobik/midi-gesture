@@ -40,7 +40,7 @@ The keys only work while the HandFX window has focus. During a show, use MC8 bin
 
 **Modes.** In **Space** (the default), X drives reverb mix and delay mix together, and Y drives reverb decay and delay feedback together. **Reverb** maps X to mix and Y to decay. **Delay** maps X to mix and Y to feedback. Each parameter has its own CC range (Lo/Hi), curve and baseline in the **Parameters** tab. In Space mode, those per-parameter ranges and curves are what make one gesture move four parameters musically. For example, by default delay mix stops at CC 115 and feedback at CC 105.
 
-**The screen.** A big banner shows the state: grey DISARMED, green ARMED, amber ENGAGING, red ● LIVE. The preview is mirrored. It shows the zone, the release line and band, the tracked hand (cyan) and any ignored hands (grey). It also shows the neutral point with a line to your palm, and four meters that turn red when the current mode's axes are moving them.
+**The screen.** A dark neon HUD. The banner shows the state, and its colours are kept separate from the pink accent so LIVE can never be mistaken: dusty mauve DISARMED, mint ARMED, amber ENGAGING, solid red ● LIVE. The mirrored preview shows the zone as corner brackets, the release band and line, your tracked hand as a glowing skeleton (ignored hands faint), a gold line from the neutral point to your palm, and X/Y slider bars along the frame edges for the current mode. Four ring gauges show the outgoing CC values; the ones the current mode moves carry an X or Y tag and turn red while LIVE.
 
 ### How the interaction is made reliable
 
