@@ -41,38 +41,56 @@ class HandTracker:
     def process(
         self, rgb_mirrored: np.ndarray, t_ms: int, swap_handedness: bool = False
     ) -> tuple[list[HandObs], list[tuple[str, Landmarks]]]:
-        """`rgb_mirrored` must already be flipped horizontally (selfie view):
-        MediaPipe's handedness labels assume mirrored input, so the labels then
-        name the person's real hand."""
+        """`rgb_mirrored` is the selfie-view frame shown on screen. MediaPipe's
+        handedness labels are only correct on the *unmirrored* camera image
+        ("passing a horizontally mirrored image will invert these outputs"),
+        so detection runs on the unmirrored frame and x is mirrored afterwards."""
         ts = max(int(t_ms), self._last_ts + 1)  # VIDEO mode needs increasing timestamps
         self._last_ts = ts
-        h, w = rgb_mirrored.shape[:2]
-        img = self._mp.Image(
-            image_format=self._mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb_mirrored)
-        )
+        raw = np.ascontiguousarray(rgb_mirrored[:, ::-1])
+        img = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=raw)
         res = self._lm.detect_for_video(img, ts)
-        obs: list[HandObs] = []
-        draw: list[tuple[str, Landmarks]] = []
+        h, w = raw.shape[:2]
+        hands = []
         for i, lms in enumerate(res.hand_landmarks):
             cat = res.handedness[i][0] if i < len(res.handedness) and res.handedness[i] else None
-            label = cat.category_name if cat else "?"
-            if swap_handedness and label in ("Left", "Right"):
-                label = "Left" if label == "Right" else "Right"
-            pts = [(p.x, p.y, p.z) for p in lms]
-            world = (
-                [(p.x, p.y, p.z) for p in res.hand_world_landmarks[i]]
-                if i < len(res.hand_world_landmarks)
-                else pts
-            )
-            obs.append(
-                HandObs(
-                    label=label,
-                    pos=palm_center(pts),
-                    size=hand_size(pts, w / h),
-                    digits=count_extended(world),
-                    score=cat.score if cat else 0.0,
-                    idx=i,
+            world = res.hand_world_landmarks[i] if i < len(res.hand_world_landmarks) else lms
+            hands.append(
+                (
+                    cat.category_name if cat else "?",
+                    cat.score if cat else 0.0,
+                    [(p.x, p.y, p.z) for p in lms],
+                    [(p.x, p.y, p.z) for p in world],
                 )
             )
-            draw.append((label, pts))
-        return obs, draw
+        return observe(hands, w / h, mirror=True, swap_handedness=swap_handedness)
+
+
+def observe(
+    hands: list[tuple[str, float, Landmarks, Landmarks]],
+    aspect: float,
+    mirror: bool,
+    swap_handedness: bool = False,
+) -> tuple[list[HandObs], list[tuple[str, Landmarks]]]:
+    """Turn raw detections (label, score, image landmarks, world landmarks) into
+    controller observations + drawable landmarks in mirrored-view coordinates.
+    Shared by the Mac webcam path and the phone path."""
+    obs: list[HandObs] = []
+    draw: list[tuple[str, Landmarks]] = []
+    for i, (label, score, pts, world) in enumerate(hands):
+        if swap_handedness and label in ("Left", "Right"):
+            label = "Left" if label == "Right" else "Right"
+        if mirror:
+            pts = [(1.0 - x, y, z) for x, y, z in pts]
+        obs.append(
+            HandObs(
+                label=label,
+                pos=palm_center(pts),
+                size=hand_size(pts, aspect),
+                digits=count_extended(world),
+                score=score,
+                idx=i,
+            )
+        )
+        draw.append((label, pts))
+    return obs, draw

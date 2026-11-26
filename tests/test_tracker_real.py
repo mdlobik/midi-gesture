@@ -77,3 +77,19 @@ def test_blank_frame_and_monotonic_timestamps(model):
         assert tr.process(frame, 50) == ([], [])
     finally:
         tr.close()
+
+
+def test_handedness_labels_name_the_persons_real_hands(model):
+    """woman_hands.jpg: her RIGHT arm is raised across her forehead (hand near
+    the top), her LEFT hand reaches toward the camera (lower). In the mirrored
+    selfie view the raised right hand must be labelled Right."""
+    img = cv2.imread(str(_fetch("hand_landmarker/woman_hands.jpg")))
+    rgb = cv2.cvtColor(cv2.flip(img, 1), cv2.COLOR_BGR2RGB)
+    tr = HandTracker(model, num_hands=2)
+    try:
+        obs, _ = tr.process(rgb, 1)
+    finally:
+        tr.close()
+    by_label = {o.label: o for o in obs}
+    assert set(by_label) == {"Left", "Right"}
+    assert by_label["Right"].pos[1] < by_label["Left"].pos[1]  # raised hand is higher
