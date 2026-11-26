@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14070f">
+<meta name="color-scheme" content="dark">
+<title>HandFX</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand">Hand<span>FX</span></div>
+    <div class="conn" id="conn" data-ok="false">Not connected</div>
+  </header>
+
+  <div class="banner" id="banner" data-s="offline" role="status" aria-live="polite">Connecting to your Mac…</div>
+
+  <main class="stage-col">
+    <div class="stage" id="stage">
+      <canvas id="cv" aria-label="Camera preview with hand tracking"></canvas>
+      <video id="video" playsinline muted></video>
+      <div class="start" id="start">
+        <p class="start-title">Hand<span>FX</span></p>
+        <p id="start-msg">Point this phone at yourself and your guitar.</p>
+        <button id="start-btn" type="button">Start camera</button>
+        <p class="fine">Video stays on this phone. Only hand positions are sent to your Mac.</p>
+      </div>
+    </div>
+    <div class="meta" id="meta">— fps · — ms</div>
+  </main>
+
+  <section class="controls">
+    <button id="arm" class="arm" type="button" data-armed="false">Disarmed · tap to arm</button>
+    <div class="row three" role="group" aria-label="Mode">
+      <button id="m-space" type="button" aria-pressed="true">1 Space</button>
+      <button id="m-reverb" type="button" aria-pressed="false">2 Reverb</button>
+      <button id="m-delay" type="button" aria-pressed="false">3 Delay</button>
+    </div>
+    <div class="gauges" id="gauges"></div>
+    <div class="row four">
+      <button id="reset" type="button">Reset</button>
+      <button id="zone" type="button" aria-pressed="false">Draw zone</button>
+      <button id="flip" type="button">Flip cam</button>
+      <button id="full" type="button">Full screen</button>
+    </div>
+    <div class="log" id="log" aria-live="polite"></div>
+  </section>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

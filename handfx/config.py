@@ -161,7 +161,15 @@ class MidiConfig:
 
 
 @dataclass
+class PhoneConfig:
+    enabled: bool = True  # serve the phone app + link on the local network
+    port: int = 8765  # HTTPS app + secure WebSocket; port + 1 serves the CA over HTTP
+    token: str = ""  # pairing key carried in the QR code; generated on first run
+
+
+@dataclass
 class CameraConfig:
+    source: str = "webcam"  # "webcam" (Mac camera) | "phone" (landmarks over Wi-Fi)
     index: int = 0
     width: int = 1280
     height: int = 720
@@ -177,6 +185,7 @@ class AppConfig:
     control: ControlConfig = field(default_factory=ControlConfig)
     params: dict[str, ParamConfig] = field(default_factory=default_params)
     midi: MidiConfig = field(default_factory=MidiConfig)
+    phone: PhoneConfig = field(default_factory=PhoneConfig)
     mode: str = "space"
     values: dict[str, float] = field(default_factory=dict)  # last held positions
 
@@ -267,6 +276,9 @@ def validate(cfg: AppConfig) -> AppConfig:
         pc.baseline = min(1.0, max(0.0, pc.baseline))
     cfg.midi.max_rate_hz = min(500.0, max(1.0, cfg.midi.max_rate_hz))
     cfg.camera.num_hands = min(4, max(1, cfg.camera.num_hands))
+    if cfg.camera.source not in ("webcam", "phone"):
+        cfg.camera.source = "webcam"
+    cfg.phone.port = min(65000, max(1024, cfg.phone.port))
     if cfg.mode not in MODES:
         cfg.mode = "space"
     return cfg
@@ -281,8 +293,8 @@ def settings_path() -> Path:
     return Path.home() / ".config" / "handfx" / "settings.json"
 
 
-def load(path: Path | None = None) -> AppConfig:
-    path = path or settings_path()
+def load(path: Path | str | None = None) -> AppConfig:
+    path = Path(path) if path else settings_path()
     try:
         with open(path, encoding="utf-8") as fh:
             return from_dict(json.load(fh))
@@ -293,8 +305,8 @@ def load(path: Path | None = None) -> AppConfig:
         return AppConfig()
 
 
-def save(cfg: AppConfig, path: Path | None = None) -> None:
-    path = path or settings_path()
+def save(cfg: AppConfig, path: Path | str | None = None) -> None:
+    path = Path(path) if path else settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     # atomic write so a crash mid-gig never corrupts the file
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")

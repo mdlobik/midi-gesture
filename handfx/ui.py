@@ -152,13 +152,19 @@ class VideoView(QWidget):
     def show_snapshot(self, snap: Snapshot, cfg: AppConfig) -> None:
         self.snap, self.cfg = snap, cfg
         f = snap.frame
-        if f is not None:
+        if snap.source == "phone":
+            self._img = None  # video stays on the phone; draw landmarks only
+        elif f is not None:
             h, w = f.shape[:2]
             self._img = QImage(f.data, w, h, 3 * w, QImage.Format_RGB888).copy()
         self.update()
 
     def _img_rect(self) -> QRectF:
-        iw, ih = (16, 9) if self._img is None else (self._img.width(), self._img.height())
+        if self._img is not None:
+            iw, ih = self._img.width(), self._img.height()
+        else:
+            aspect = self.snap.aspect if self.snap is not None else 16 / 9
+            iw, ih = aspect * 100, 100
         pad = 26  # room for the X/Y HUD bars
         s = min((self.width() - 2 * pad) / iw, (self.height() - 2 * pad) / ih)
         w, h = iw * s, ih * s
@@ -210,6 +216,17 @@ class VideoView(QWidget):
             p.drawImage(r, self._img)
             # plum grade so the HUD reads on any background
             p.fillRect(r, QColor(70, 0, 50, 70))
+        elif self.snap is not None and self.snap.source == "phone":
+            p.fillRect(r, QColor(theme.PANEL))
+            p.setPen(theme.qcolor(theme.TEXT_DIM))
+            p.setFont(theme.mono(9, True))
+            ph = self.snap.phone or {}
+            line = (
+                f"PHONE CAMERA · {ph.get('client') or 'phone'} · {ph.get('fps', 0):.0f} FPS · VIDEO STAYS ON THE PHONE"
+                if ph.get("connected")
+                else "WAITING FOR THE PHONE · SEE THE PHONE TAB"
+            )
+            p.drawText(r.adjusted(0, 0, 0, -30), Qt.AlignBottom | Qt.AlignHCenter, line)
         p.setPen(QPen(theme.qcolor(theme.PINK, 200), 2))
         _brackets(p, r.adjusted(-6, -6, 6, 6), 26)
 
@@ -450,6 +467,46 @@ class ValueMeter(QWidget):
         p.drawText(r.adjusted(0, 0, 0, -6), Qt.AlignBottom | Qt.AlignHCenter, f"CC{self.cc_num} · CH{self.ch}")
 
 
+class QRCodeView(QWidget):
+    """Renders a QR code (dark modules on light, with quiet zone) + caption."""
+
+    def __init__(self, caption: str):
+        super().__init__()
+        self.caption = caption
+        self._matrix: list[list[bool]] = []
+        self.setMinimumSize(150, 176)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+
+    def set_text(self, text: str) -> None:
+        import qrcode
+
+        qr = qrcode.QRCode(border=3, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        qr.add_data(text)
+        qr.make(fit=True)
+        self._matrix = qr.get_matrix()
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setFont(theme.mono(8, True))
+        p.setPen(theme.qcolor(theme.TEXT_DIM))
+        p.drawText(QRectF(0, 0, self.width(), 16), Qt.AlignCenter, self.caption)
+        if not self._matrix:
+            return
+        n = len(self._matrix)
+        size = min(self.width(), self.height() - 22)
+        cell = max(1, int(size // n))
+        side = cell * n
+        x0 = (self.width() - side) / 2
+        y0 = 20
+        p.fillRect(QRectF(x0, y0, side, side), QColor("#f3dbe8"))
+        dark = QColor("#14070f")
+        for r, row in enumerate(self._matrix):
+            for c, on in enumerate(row):
+                if on:
+                    p.fillRect(QRectF(x0 + c * cell, y0 + r * cell, cell, cell), dark)
+
+
 # ---------------------------------------------------------------- main window
 
 
@@ -547,6 +604,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._scroll(self._tab_response()), "Response")
         tabs.addTab(self._scroll(self._tab_params()), "Parameters")
         tabs.addTab(self._scroll(self._tab_midi()), "MIDI")
+        tabs.addTab(self._scroll(self._tab_phone()), "Phone")
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(300)
         tabs.addTab(self.log, "Log")
@@ -615,6 +673,13 @@ class MainWindow(QMainWindow):
     def _tab_tracking(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
+        src = QComboBox()
+        src.addItem("Mac webcam", "webcam")
+        src.addItem("Phone over Wi-Fi", "phone")
+        src.setCurrentIndex(max(0, src.findData(self.cfg.camera.source)))
+        src.currentIndexChanged.connect(lambda i: self._set("camera.source", src.itemData(i)))
+        self.src_combo = src
+        f.addRow("Camera source", src)
         cam = QHBoxLayout()
         self.cam_combo = QComboBox()
         for i in range(6):
@@ -739,6 +804,72 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(500, self._refresh_ports)
         return w
 
+    def _tab_phone(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        self.phone_state = QLabel("Phone link starting…")
+        self.phone_state.setWordWrap(True)
+        self.phone_state.setFont(theme.mono(10, True))
+        v.addWidget(self.phone_state)
+        steps = QLabel(
+            "<b>1 · One-time setup:</b> on the phone, scan the left code (or open the setup "
+            "address), download the HandFX certificate and install it as a <i>CA certificate</i>.<br>"
+            "<b>2 · Open the app:</b> scan the right code, tap <i>Start camera</i>, then add it to "
+            "the home screen from Chrome's menu.<br>"
+            "<b>3 ·</b> Set <i>Camera source → Phone over Wi-Fi</i> on the Tracking tab. "
+            "Phone and Mac must be on the same Wi-Fi (the phone's own hotspot works well on stage)."
+        )
+        steps.setWordWrap(True)
+        v.addWidget(steps)
+        qrs = QHBoxLayout()
+        self.qr_setup = QRCodeView("1 · SETUP (CERTIFICATE)")
+        self.qr_app = QRCodeView("2 · PHONE APP")
+        qrs.addWidget(self.qr_setup)
+        qrs.addWidget(self.qr_app)
+        v.addLayout(qrs)
+        self.phone_urls = QLabel()
+        self.phone_urls.setWordWrap(True)
+        self.phone_urls.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.phone_urls.setFont(theme.mono(9))
+        v.addWidget(self.phone_urls)
+        row = QHBoxLayout()
+        repair = QPushButton("NEW PAIRING CODE")
+        repair.setToolTip("Disconnects phones paired with the old code; rescan the app QR code")
+        repair.clicked.connect(self._new_pairing)
+        row.addWidget(repair)
+        row.addWidget(self._check("phone.enabled", "Serve phone app (restart to apply)"))
+        v.addLayout(row)
+        v.addStretch(1)
+        QTimer.singleShot(800, self._refresh_phone_urls)
+        return w
+
+    def _phone_link(self):
+        return getattr(self.engine, "phone", None)
+
+    def _refresh_phone_urls(self) -> None:
+        link = self._phone_link()
+        if link is None or not hasattr(link, "urls"):
+            self.phone_urls.setText("Phone link is off." if not self.cfg.phone.enabled else "Phone link not running.")
+            return
+        apps, setups = link.urls(), link.setup_urls()
+        if apps:
+            self.qr_app.set_text(apps[0])
+            self.qr_setup.set_text(setups[0])
+        lines = [f"App:   {u}" for u in apps] + [f"Setup: {u}" for u in setups]
+        self.phone_urls.setText("\n".join(lines) or "No network address found. Join a Wi-Fi network.")
+        QTimer.singleShot(15000, self._refresh_phone_urls)  # addresses change when you switch networks
+
+    def _new_pairing(self) -> None:
+        from handfx.phone.server import new_token
+
+        token = new_token()
+        self.cfg.phone.token = token
+        link = self._phone_link()
+        if link is not None and hasattr(link, "set_token"):
+            link.set_token(token)
+        self._refresh_phone_urls()
+        self._changed()
+
     # ---------------------------------------------------------------- actions
 
     def _changed(self) -> None:
@@ -841,6 +972,10 @@ class MainWindow(QMainWindow):
             self.log.appendPlainText(line)
         for line in midi_in:
             self.log.appendPlainText("MIDI in  " + line)
+        if snap.area_update is not None:
+            self.cfg.control.area = snap.area_update
+            self._sync_widgets()
+            self._changed()
         st = snap.status
         self.video.show_snapshot(snap, self.cfg)
         self._set_banner(st.state, st.holding)
@@ -859,6 +994,20 @@ class MainWindow(QMainWindow):
             parts.append(f"<span style='color:#ff8a94'>{snap.midi_msg}</span>")
         else:
             parts.append(f"MIDI out OK · {snap.midi_sent} msgs sent")
+        ph = snap.phone
+        if ph is not None:
+            if ph.get("error"):
+                parts.append(f"<span style='color:#ff8a94'>{ph['error']}</span>")
+            elif ph.get("connected"):
+                parts.append(f"Phone: {ph['client']} · {ph['fps']:.0f} fps")
+            elif snap.source == "phone":
+                parts.append("<span style='color:#ffcc70'>Phone not connected</span>")
+            if hasattr(self, "phone_state"):
+                self.phone_state.setText(
+                    f"● CONNECTED: {ph['client']} · {ph['fps']:.0f} fps"
+                    if ph.get("connected")
+                    else ("○ " + (ph.get("error") or "No phone connected"))
+                )
         self.info.setText(" · ".join(parts))
         if hasattr(self, "ctl_state"):
             want = self.cfg.midi.control_input

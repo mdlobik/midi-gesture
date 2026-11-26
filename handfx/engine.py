@@ -12,11 +12,14 @@ from typing import Any, Callable
 
 import numpy as np
 
-from handfx.config import MODES, PARAMS, AppConfig, Binding
+from handfx.config import MODES, PARAMS, AppConfig, Area, Binding
 from handfx.controller import Controller, State, Status
 from handfx.mapping import cc_to_u, u_to_cc
 from handfx.midi_in import Debouncer, InMsg, binding_from_learn, match_action, match_feedback
 from handfx.midi_out import CCSender
+from handfx.phone.protocol import Frame, status_message
+from handfx.phone.timesync import ClockMap
+from handfx.tracker import observe
 
 LEARN_SOLO_S = 2.0
 
@@ -37,6 +40,10 @@ class Snapshot:
     learning_action: str | None = None
     solo_param: str | None = None
     midi_sent: int = 0
+    phone: dict | None = None  # phone link info (connected, fps, ...)
+    area_update: Area | None = None  # zone redrawn on the phone
+    aspect: float = 16 / 9
+    source: str = "webcam"
 
 
 class Engine:
@@ -80,12 +87,24 @@ class Engine:
         self._midi_poll_at = 0.0
         self._fps = 0.0
         self._last_frame_t: float | None = None
+        # phone source
+        self.phone = None  # PhoneLink (or test double): .broadcast(dict), .info()
+        self._phone_q: queue.Queue = queue.Queue()
+        self._clockmap = ClockMap()
+        self._phone_cid: int | None = None
+        self._last_update_t = -1e9
+        self._area_update: Area | None = None
+        self._last_broadcast = 0.0
 
     # ------------------------------------------------------------ public API
 
     def post(self, kind: str, payload: Any = None) -> None:
-        """Thread-safe command entry point (UI, MIDI callbacks)."""
+        """Thread-safe command entry point (UI, MIDI callbacks, phone)."""
         self._cmds.put((kind, payload))
+
+    def phone_frame(self, frame: Frame, arrival: float, client_id: int) -> None:
+        """Thread-safe: a landmark frame from the phone (server thread)."""
+        self._phone_q.put((frame, arrival, client_id))
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="handfx-engine", daemon=True)
@@ -103,6 +122,8 @@ class Engine:
                 pass
         if self.midi is not None:
             self.midi.close()
+        if self.phone is not None and hasattr(self.phone, "stop"):
+            self.phone.stop()
 
     # ------------------------------------------------------------ loop
 
@@ -130,9 +151,13 @@ class Engine:
             self._midi_poll_at = t + 2.0
             self.midi.poll(self.cfg.midi.control_input)
 
-        if frame is None:
-            frame = self._grab(t)
         hands, draw = [], []
+        if self.cfg.camera.source == "phone" and frame is None:
+            if self.camera is not None:
+                self._close_camera()
+            t, hands, draw = self._phone_step(t)
+        elif frame is None:
+            frame = self._grab(t)
         if frame is not None:
             self._tick_fps(t)
             if self.tracker is None and self._tracker_factory is not None:
@@ -148,6 +173,8 @@ class Engine:
             if self._camera_factory is not None:
                 time.sleep(0.03)
 
+        t = max(t, self._last_update_t + 1e-4)
+        self._last_update_t = t
         st = self.ctl.update(t, hands)
         for e in st.events:
             self._log.append(e)
@@ -170,11 +197,42 @@ class Engine:
             learning_action=self._learning_action,
             solo_param=self._solo[0] if self._solo else None,
             midi_sent=self.sender.sent_count,
+            phone=self.phone.info() if self.phone is not None else None,
+            area_update=self._area_update,
+            aspect=self.ctl.aspect,
+            source=self.cfg.camera.source,
         )
         self._log, self._midi_in_log, self._learned = [], [], None
+        self._area_update = None
+        if self.phone is not None:
+            now = self.clock()
+            if now - self._last_broadcast >= 1 / 40 or snap.log:
+                self._last_broadcast = now
+                self.phone.broadcast(status_message(snap, self.cfg))
         if self.on_snapshot is not None:
             self.on_snapshot(snap)
         return snap
+
+    def _phone_step(self, t: float):
+        """Take the next landmark frame from the phone (waits up to 100 ms so
+        the loop runs at the phone's frame rate). Returns (t, hands, draw)."""
+        try:
+            item = self._phone_q.get(timeout=0.1 if self._thread is not None else 0)
+        except queue.Empty:
+            return t, [], []  # no frame: the controller's tracking-loss rules apply
+        while self._phone_q.qsize() > 2:  # fell behind: skip to recent frames
+            item = self._phone_q.get_nowait()
+        frame, arrival, cid = item
+        if cid != self._phone_cid:
+            self._phone_cid = cid
+            self._clockmap.reset()
+        t = self._clockmap.map(frame.ts_ms / 1000.0, arrival)
+        self._tick_fps(t)
+        self.ctl.aspect = frame.aspect
+        hands, draw = observe(
+            frame.hands, frame.aspect, mirror=True, swap_handedness=self.cfg.camera.swap_handedness
+        )
+        return t, hands, draw
 
     # ------------------------------------------------------------ helpers
 
@@ -292,6 +350,11 @@ class Engine:
             ctl.set_mode(kind[5:])
         elif kind == "reset_baseline":
             ctl.reset_values(self.cfg.baseline())
+        elif kind == "set_area" and isinstance(payload, Area):
+            self.cfg.control.area = payload
+            ctl.configure(self.cfg.control)
+            self._area_update = payload
+            self._log.append("zone redrawn on phone")
         elif kind == "config":
             self._apply_config(payload)
         elif kind == "learn_out" and payload in PARAMS:

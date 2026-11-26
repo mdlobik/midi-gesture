@@ -21,6 +21,12 @@ The first run creates `.venv` from the hash-pinned `requirements.txt` and downlo
 
 Then connect it to your host as described in **[docs/HOST_SETUP.md](docs/HOST_SETUP.md)**. That guide also covers range limits, feedback and the MC8.
 
+## Phone camera (Android)
+
+Your Samsung can be the camera instead of the MacBook's webcam. The phone runs hand tracking on its own GPU and shows the full HUD. It sends only hand landmarks, never video, to HandFX on the Mac over local Wi-Fi. The Mac then applies the same gesture rules and sends the MIDI.
+
+Setup takes a minute from the Mac's **Phone** tab, which shows two QR codes. Steps and stage tips are in **[docs/PHONE.md](docs/PHONE.md)**.
+
 ## Using it
 
 | Do this | Result |
@@ -68,6 +74,7 @@ The app is written in **Python 3.12** and uses:
 * OpenCV to capture frames through AVFoundation
 * PySide6 (Qt 6) for the UI
 * mido and python-rtmidi to create a CoreMIDI virtual port
+* aiohttp, cryptography and qrcode for the phone link (local HTTPS + secure WebSocket, its own certificate authority, pairing QR codes), with the phone side in plain JavaScript using MediaPipe's web runtime
 
 MediaPipe has native Apple Silicon wheels and is the most reliable off-the-shelf hand tracker. It runs comfortably at camera frame rate on an M-series CPU. A browser version could not create a real CoreMIDI virtual port, so you would need extra IAC routing. A native Swift app (Vision framework) would be more work for a prototype and harder to iterate on.
 
@@ -95,7 +102,7 @@ handfx/
 
 ## What has and hasn't been verified
 
-**Automated, run in a Linux container (91 tests, `./test.command`):**
+**Automated, run in a Linux container (114 tests, `./test.command`; the phone-link tests are listed in [docs/PHONE.md](docs/PHONE.md)):**
 
 * **State machine (55 tests):**
   * accidental activation (sweeps, strumming, wrong hand, tiny hands, arming with an open hand)

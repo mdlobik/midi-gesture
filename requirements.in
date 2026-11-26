@@ -9,3 +9,7 @@ numpy==2.5.5
 PySide6-Essentials==6.12.0
 mido==1.3.3
 python-rtmidi==1.5.8
+# phone link (HTTPS + secure WebSocket server, local certificates, QR codes)
+aiohttp==3.14.5
+cryptography==50.0.2
+qrcode==8.2

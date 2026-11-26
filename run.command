@@ -29,4 +29,6 @@ if [ ! -x "$VENV/bin/python" ] || [ requirements.txt -nt "$STAMP" ]; then
 fi
 
 "$VENV/bin/python" -m handfx.model >/dev/null
+# phone app runtime (MediaPipe for the browser); optional - webcam mode works without it
+"$VENV/bin/python" -m handfx.phone.assets >/dev/null || echo "(phone app assets not downloaded; phone mode unavailable until next run)"
 exec "$VENV/bin/python" -m handfx "$@"

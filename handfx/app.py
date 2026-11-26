@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     from handfx.macos import keep_awake
     from handfx.midi_io import MidiIO
     from handfx.model import ensure_model
+    from handfx.phone.app_link import start_phone_link
     from handfx.tracker import HandTracker
     from handfx.ui import MainWindow
 
@@ -43,14 +44,23 @@ def main(argv: list[str] | None = None) -> int:
             min_tracking_conf=c.camera.min_tracking_conf,
         )
 
+    if not cfg.phone.token:
+        from handfx.phone.server import new_token
+
+        cfg.phone.token = new_token()
+        config_mod.save(cfg, args.settings)
+
     def engine_factory(c, on_snapshot):
-        return Engine(
+        eng = Engine(
             c,
             camera_factory=Camera,
             tracker_factory=tracker_factory,
             midi_factory=MidiIO,
             on_snapshot=on_snapshot,
         )
+        if c.phone.enabled:
+            eng.phone = start_phone_link(c, eng)
+        return eng
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName("HandFX")
