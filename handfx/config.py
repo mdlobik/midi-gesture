@@ -146,6 +146,37 @@ class Binding:
         return True
 
 
+STATUS_EVENTS = (
+    "armed", "disarmed", "live", "released", "mode_space", "mode_reverb", "mode_delay",
+)  # fmt: skip
+STATUS_EVENT_LABELS = {
+    "armed": "Armed",
+    "disarmed": "Disarmed",
+    "live": "LIVE (engaged)",
+    "released": "Released",
+    "mode_space": "Mode: Space",
+    "mode_reverb": "Mode: Reverb",
+    "mode_delay": "Mode: Delay",
+}
+
+
+@dataclass
+class OutMessage:
+    """A message HandFX sends to your controller when its state changes,
+    e.g. to light an MC8 switch LED. Nothing is assumed: all start disabled."""
+
+    event: str = "armed"
+    enabled: bool = False
+    kind: str = "cc"  # "cc" | "note_on" | "program_change"
+    channel: int = 16
+    number: int = 0
+    value: int = 127
+
+
+def default_status_messages() -> list[OutMessage]:
+    return [OutMessage(event=e) for e in STATUS_EVENTS]
+
+
 @dataclass
 class MidiConfig:
     # A virtual source and destination with the same name look like one
@@ -158,6 +189,8 @@ class MidiConfig:
     feedback_enabled: bool = True  # incoming CCs on output assignments update values
     send_on_arm: bool = False  # push all four values when arming
     bindings: list[Binding] = field(default_factory=list)
+    status_output: str = ""  # hardware output for state feedback (e.g. MC8 Pro), "" = none
+    status_messages: list[OutMessage] = field(default_factory=default_status_messages)
 
 
 @dataclass
@@ -240,6 +273,16 @@ def _fill(obj: Any, data: Any) -> Any:
                 if nb.action in ACTIONS and nb.kind in ("cc", "note_on", "program_change"):
                     out.append(nb)
             setattr(obj, f.name, out)
+        elif f.name == "status_messages" and isinstance(val, list):
+            by_event = {m.event: m for m in default_status_messages()}
+            for m in val:
+                nm = _fill(OutMessage(), m)
+                if nm.event in by_event and nm.kind in ("cc", "note_on", "program_change"):
+                    nm.channel = min(16, max(1, nm.channel))
+                    nm.number = min(127, max(0, nm.number))
+                    nm.value = min(127, max(0, nm.value))
+                    by_event[nm.event] = nm
+            setattr(obj, f.name, [by_event[e] for e in STATUS_EVENTS])
         elif f.name == "values" and isinstance(val, dict):
             setattr(obj, f.name, {p: min(1.0, max(0.0, float(val[p]))) for p in PARAMS if p in val})
         else:

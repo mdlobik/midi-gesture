@@ -25,6 +25,9 @@ class MidiIO:
         self.vin = None
         self.ctl = None
         self.ctl_name = ""
+        self.status_out = None
+        self.status_name = ""
+        self.status_connects = 0  # increments each time the status output (re)opens
         self.out_error: str | None = None
         self.in_error: str | None = None
         self._own_names: tuple[str, ...] = ()
@@ -108,11 +111,65 @@ class MidiIO:
                 pass
         self.ctl = None
         self.ctl_name = ""
+        self.status_out = None
+        self.status_name = ""
+        self.status_connects = 0  # increments each time the status output (re)opens
 
     def _cb(self, msg, source: str) -> None:
         m = from_mido(msg)
         if m is not None:
             self._on_message(m, source)
+
+    # -------------------------------------------------------------- status output
+
+    def list_outputs(self) -> list[str]:
+        try:
+            names = self._mido.get_output_names()
+        except Exception:
+            return []
+        return [n for n in names if not any(n.startswith(o) for o in self._own_names if o)]
+
+    def _find_out(self, name: str) -> str | None:
+        names = self.list_outputs()
+        if name in names:
+            return name
+        for n in names:
+            if n.startswith(name) or name.startswith(n):
+                return n
+        return None
+
+    def poll_status_output(self, wanted: str) -> None:
+        """Open / reconnect / close the controller feedback output."""
+        with self._lock:
+            present = self._find_out(wanted) if wanted else None
+            if self.status_out is not None and (present is None or present != self.status_name):
+                try:
+                    self.status_out.close()
+                except Exception:
+                    pass
+                self.status_out, self.status_name = None, ""
+            if self.status_out is None and present is not None:
+                try:
+                    self.status_out = self._mido.open_output(present)
+                    self.status_name = present
+                    self.status_connects += 1
+                except Exception as exc:
+                    print(f"[handfx] cannot open MIDI output {present}: {exc}", file=sys.stderr)
+
+    def send_status(self, kind: str, channel0: int, number: int, value: int) -> bool:
+        if self.status_out is None:
+            return False
+        if kind == "cc":
+            msg = self._mido.Message("control_change", channel=channel0, control=number, value=value)
+        elif kind == "note_on":
+            msg = self._mido.Message("note_on", channel=channel0, note=number, velocity=value)
+        else:
+            msg = self._mido.Message("program_change", channel=channel0, program=number)
+        try:
+            self.status_out.send(msg)
+            return True
+        except Exception:
+            return False
 
     # -------------------------------------------------------------- output
 
@@ -132,3 +189,9 @@ class MidiIO:
                 pass
         with self._lock:
             self._close_ctl()
+            if self.status_out is not None:
+                try:
+                    self.status_out.close()
+                except Exception:
+                    pass
+                self.status_out = None

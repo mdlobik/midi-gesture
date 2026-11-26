@@ -4,6 +4,7 @@ snapshot callback."""
 
 from __future__ import annotations
 
+import dataclasses
 import queue
 import threading
 import time
@@ -19,7 +20,7 @@ from handfx.midi_in import Debouncer, InMsg, binding_from_learn, match_action, m
 from handfx.midi_out import CCSender
 from handfx.phone.protocol import Frame, status_message
 from handfx.phone.timesync import ClockMap
-from handfx.tracker import observe
+from handfx.tracker import mirror_hands, observe
 
 LEARN_SOLO_S = 2.0
 
@@ -44,6 +45,10 @@ class Snapshot:
     area_update: Area | None = None  # zone redrawn on the phone
     aspect: float = 16 / 9
     source: str = "webcam"
+    recording: dict | None = None  # {"path", "seconds"} while recording
+    recording_saved: str | None = None  # path of a recording that just finished
+    calibration: dict | None = None  # {"phase", "progress", "message", "result"}
+    calibration_applied: object | None = None  # CalibrationResult just applied
 
 
 class Engine:
@@ -95,6 +100,14 @@ class Engine:
         self._last_update_t = -1e9
         self._area_update: Area | None = None
         self._last_broadcast = 0.0
+        self._last_raw = None
+        self.recorder = None
+        self._recording_saved: str | None = None
+        self.calibrator = None
+        self._calib_applied = None
+        self._fb_state: tuple | None = None  # (armed, live, mode) last reported to the controller
+        self._fb_connects = 0
+        self.status_sent: list[str] = []  # events sent to the controller (for UI/tests)
 
     # ------------------------------------------------------------ public API
 
@@ -124,6 +137,7 @@ class Engine:
             self.midi.close()
         if self.phone is not None and hasattr(self.phone, "stop"):
             self.phone.stop()
+        self._stop_recording()
 
     # ------------------------------------------------------------ loop
 
@@ -150,8 +164,11 @@ class Engine:
         if self.midi is not None and t >= self._midi_poll_at:
             self._midi_poll_at = t + 2.0
             self.midi.poll(self.cfg.midi.control_input)
+            if hasattr(self.midi, "poll_status_output"):
+                self.midi.poll_status_output(self.cfg.midi.status_output)
 
         hands, draw = [], []
+        self._last_raw = None
         if self.cfg.camera.source == "phone" and frame is None:
             if self.camera is not None:
                 self._close_camera()
@@ -166,16 +183,33 @@ class Engine:
                 except Exception as exc:
                     self._camera_msg = f"hand tracker failed: {exc}"
             if self.tracker is not None:
-                hands, draw = self.tracker.process(
-                    frame, int(t * 1000), self.cfg.camera.swap_handedness
-                )
+                if hasattr(self.tracker, "detect"):
+                    raw, aspect = self.tracker.detect(frame, int(t * 1000))
+                    hands, draw = observe(
+                        raw, aspect, mirror=False, swap_handedness=self.cfg.camera.swap_handedness
+                    )
+                    self._last_raw = (raw, aspect)
+                else:  # simple test doubles
+                    hands, draw = self.tracker.process(
+                        frame, int(t * 1000), self.cfg.camera.swap_handedness
+                    )
         else:
             if self._camera_factory is not None:
                 time.sleep(0.03)
 
         t = max(t, self._last_update_t + 1e-4)
         self._last_update_t = t
+        if self.calibrator is not None and self.calibrator.active:
+            self.calibrator.feed(t, hands)
         st = self.ctl.update(t, hands)
+        if self.recorder is not None:
+            raw, aspect = self._last_raw or ([], self.ctl.aspect)
+            self.recorder.frame(t, raw, aspect)
+            for e in st.events:
+                self.recorder.event(t, e)
+            if self.recorder.full:
+                self._stop_recording()
+        self._controller_feedback(st)
         for e in st.events:
             self._log.append(e)
             if e == "armed" and self.cfg.midi.send_on_arm:
@@ -201,7 +235,17 @@ class Engine:
             area_update=self._area_update,
             aspect=self.ctl.aspect,
             source=self.cfg.camera.source,
+            recording=(
+                {"path": str(self.recorder.path), "seconds": self.recorder.duration}
+                if self.recorder is not None
+                else None
+            ),
+            recording_saved=self._recording_saved,
+            calibration=self._calib_status(),
+            calibration_applied=self._calib_applied,
         )
+        self._recording_saved = None
+        self._calib_applied = None
         self._log, self._midi_in_log, self._learned = [], [], None
         self._area_update = None
         if self.phone is not None:
@@ -229,8 +273,10 @@ class Engine:
         t = self._clockmap.map(frame.ts_ms / 1000.0, arrival)
         self._tick_fps(t)
         self.ctl.aspect = frame.aspect
+        raw = mirror_hands(frame.hands)
+        self._last_raw = (raw, frame.aspect)
         hands, draw = observe(
-            frame.hands, frame.aspect, mirror=True, swap_handedness=self.cfg.camera.swap_handedness
+            raw, frame.aspect, mirror=False, swap_handedness=self.cfg.camera.swap_handedness
         )
         return t, hands, draw
 
@@ -350,6 +396,39 @@ class Engine:
             ctl.set_mode(kind[5:])
         elif kind == "reset_baseline":
             ctl.reset_values(self.cfg.baseline())
+        elif kind == "record_start" and self.recorder is None:
+            from handfx.rehearsal import Recorder, new_recording_path
+
+            path = payload or new_recording_path()
+            self.recorder = Recorder(path, self._cfg_with_state(), t)
+            self.recorder.event(t, "armed" if ctl.armed else "disarmed")
+            self._log.append(f"recording rehearsal → {path}")
+        elif kind == "status_test" and self.midi is not None and hasattr(self.midi, "send_status"):
+            m = next((x for x in self.cfg.midi.status_messages if x.event == payload), None)
+            if m is not None:
+                ok = self.midi.send_status(m.kind, m.channel - 1, m.number, m.value)
+                self._log.append(f"test '{payload}' → {'sent' if ok else 'no controller output connected'}")
+        elif kind == "calibrate_start":
+            from handfx.calibrate import Calibrator
+
+            ctl.disarm()  # never live while calibrating
+            self.calibrator = Calibrator(self._cfg_with_state(), t)
+            self._log.append("calibration started")
+        elif kind == "calibrate_cancel":
+            if self.calibrator is not None:
+                self._log.append("calibration closed")
+            self.calibrator = None
+        elif kind == "calibrate_apply":
+            from handfx.calibrate import apply_result
+
+            if self.calibrator is not None and self.calibrator.result is not None:
+                apply_result(self.cfg, self.calibrator.result)
+                ctl.configure(self.cfg.control)
+                self._calib_applied = self.calibrator.result
+                self._log.append("calibration applied")
+            self.calibrator = None
+        elif kind == "record_stop":
+            self._stop_recording()
         elif kind == "set_area" and isinstance(payload, Area):
             self.cfg.control.area = payload
             ctl.configure(self.cfg.control)
@@ -365,6 +444,60 @@ class Engine:
             self._learning_action = None
         elif kind == "midi_in":
             self._handle_midi(t, *payload)
+
+    def _controller_feedback(self, st) -> None:
+        """Tell the foot controller (e.g. MC8 LEDs) about state changes."""
+        midi = self.midi
+        if midi is None or not hasattr(midi, "send_status"):
+            return
+        cur = (st.state != State.DISARMED, st.state == State.ENGAGED, st.mode)
+        reconnected = getattr(midi, "status_connects", 0) != self._fb_connects
+        if reconnected:  # controller (re)plugged: bring its LEDs in line
+            self._fb_connects = getattr(midi, "status_connects", 0)
+            self._fb_state = None
+        prev = self._fb_state
+        if prev == cur:
+            return
+        events = []
+        if prev is None or prev[0] != cur[0]:
+            events.append("armed" if cur[0] else "disarmed")
+        if prev is None or prev[1] != cur[1]:
+            if cur[1]:
+                events.append("live")
+            elif prev is not None or reconnected:
+                events.append("released")
+        if prev is None or prev[2] != cur[2]:
+            events.append(f"mode_{cur[2]}")
+        self._fb_state = cur
+        for e in events:
+            self._send_status_event(e)
+
+    def _send_status_event(self, event: str) -> None:
+        for m in self.cfg.midi.status_messages:
+            if m.event == event and m.enabled:
+                if self.midi.send_status(m.kind, m.channel - 1, m.number, m.value):
+                    self.status_sent.append(event)
+
+    def _calib_status(self) -> dict | None:
+        if self.calibrator is None:
+            return None
+        st = self.calibrator.status()
+        st["result"] = self.calibrator.result
+        st["summary"] = self.calibrator.result.describe() if self.calibrator.result else ""
+        return st
+
+    def _cfg_with_state(self) -> AppConfig:
+        c = self.cfg.copy()
+        c.mode = self.ctl.mode
+        return c
+
+    def _stop_recording(self) -> None:
+        if self.recorder is None:
+            return
+        self.recorder.close()
+        self._recording_saved = str(self.recorder.path)
+        self._log.append(f"recording saved ({self.recorder.duration:.0f} s): {self.recorder.path.name}")
+        self.recorder = None
 
     def _apply_config(self, cfg: AppConfig) -> None:
         old = self.cfg
@@ -386,6 +519,13 @@ class Engine:
             self.tracker = None
         if self.midi is not None and old.midi.control_input != cfg.midi.control_input:
             self.midi.set_control_input(cfg.midi.control_input)
+        if self.midi is not None and hasattr(self.midi, "poll_status_output"):
+            if old.midi.status_output != cfg.midi.status_output:
+                self.midi.poll_status_output(cfg.midi.status_output)
+        if [dataclasses.astuple(m) for m in old.midi.status_messages] != [
+            dataclasses.astuple(m) for m in cfg.midi.status_messages
+        ]:
+            self._fb_state = None  # re-send current state with the new messages
         # Mapping/assignment changes alter CCs without any motion: don't send
         # them now (that would jump the host). They go out on the next move.
         self._prev_ccs = self._ccs()

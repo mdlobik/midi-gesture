@@ -44,9 +44,17 @@
     <div class="row four">
       <button id="reset" type="button">Reset</button>
       <button id="zone" type="button" aria-pressed="false">Draw zone</button>
+      <button id="calib" type="button">Calibrate</button>
       <button id="flip" type="button">Flip cam</button>
-      <button id="full" type="button">Full screen</button>
     </div>
+    <div class="calib-panel" id="calib-panel" hidden>
+      <pre id="calib-text"></pre>
+      <div class="row two">
+        <button id="calib-apply" type="button">Apply suggestion</button>
+        <button id="calib-discard" type="button">Discard</button>
+      </div>
+    </div>
+    <button id="full" class="full" type="button">Full screen</button>
     <div class="log" id="log" aria-live="polite"></div>
   </section>
 </div>

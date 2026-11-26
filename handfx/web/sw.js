@@ -1,6 +1,6 @@
 // Offline cache for the phone app. MediaPipe assets are cache-first (pinned
 // version, never change); app files are network-first so updates arrive.
-const CACHE = "handfx-v1";
+const CACHE = "handfx-v2";
 const SHELL = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (e) => {

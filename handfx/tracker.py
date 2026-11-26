@@ -38,13 +38,12 @@ class HandTracker:
     def close(self) -> None:
         self._lm.close()
 
-    def process(
-        self, rgb_mirrored: np.ndarray, t_ms: int, swap_handedness: bool = False
-    ) -> tuple[list[HandObs], list[tuple[str, Landmarks]]]:
+    def detect(self, rgb_mirrored: np.ndarray, t_ms: int) -> tuple[list[RawHand], float]:
         """`rgb_mirrored` is the selfie-view frame shown on screen. MediaPipe's
         handedness labels are only correct on the *unmirrored* camera image
         ("passing a horizontally mirrored image will invert these outputs"),
-        so detection runs on the unmirrored frame and x is mirrored afterwards."""
+        so detection runs on the unmirrored frame and x is mirrored afterwards.
+        Returns raw hands in mirrored-view coordinates plus the frame aspect."""
         ts = max(int(t_ms), self._last_ts + 1)  # VIDEO mode needs increasing timestamps
         self._last_ts = ts
         raw = np.ascontiguousarray(rgb_mirrored[:, ::-1])
@@ -63,7 +62,21 @@ class HandTracker:
                     [(p.x, p.y, p.z) for p in world],
                 )
             )
-        return observe(hands, w / h, mirror=True, swap_handedness=swap_handedness)
+        return mirror_hands(hands), w / h
+
+    def process(
+        self, rgb_mirrored: np.ndarray, t_ms: int, swap_handedness: bool = False
+    ) -> tuple[list[HandObs], list[tuple[str, Landmarks]]]:
+        raw, aspect = self.detect(rgb_mirrored, t_ms)
+        return observe(raw, aspect, mirror=False, swap_handedness=swap_handedness)
+
+
+RawHand = tuple[str, float, Landmarks, Landmarks]  # label, score, image lm, world lm
+
+
+def mirror_hands(hands: list[RawHand]) -> list[RawHand]:
+    """Unmirrored camera coordinates -> mirrored selfie-view coordinates."""
+    return [(lbl, sc, [(1.0 - x, y, z) for x, y, z in pts], world) for lbl, sc, pts, world in hands]
 
 
 def observe(

@@ -78,6 +78,23 @@ Available actions:
 * Next mode
 * Reset to baseline
 
+**Seeing HandFX's state on the MC8 (optional).** In the HandFX **MIDI tab → Status to controller**, choose the MC8's USB port as *Controller output*. Then enable the events you want and give each one a message:
+
+| Event | Sent when |
+|---|---|
+| Armed | HandFX is armed |
+| Disarmed | HandFX is disarmed |
+| LIVE | your hand takes control |
+| Released | your hand lets go |
+| Mode Space / Reverb / Delay | the mode changes |
+
+Ways to use it:
+
+* Light a switch's LED while LIVE: program that MC8 preset so the incoming LIVE and Released messages toggle its state.
+* Jump the MC8 to a page per mode.
+
+The exact messages the MC8 Pro accepts for toggling preset states, changing banks or pages, and showing messages are listed in Morningstar's MIDI implementation documentation for your firmware. HandFX lets you send any CC, note or program change on any channel, so match those. Use **Test** to check each one, and avoid messages that the MC8 also forwards to your host.
+
 A message that matches a binding is used *only* as a command. It is never treated as feedback.
 
 If the same MC8 message is also mapped in your host, both will react. Use messages that are unique to HandFX.

@@ -228,6 +228,13 @@ function draw() {
     }
   }
   if (st) axisBars(st, live);
+  if (st && statusFresh() && st.calib && (st.calib.phase === "play" || st.calib.phase === "raise")) {
+    ctx.fillStyle = "rgba(20,7,15,0.85)"; ctx.fillRect(0, H - 40, W, 40);
+    ctx.fillStyle = css("--line"); ctx.fillRect(12, H - 12, W - 24, 5);
+    ctx.fillStyle = css("--gold"); ctx.fillRect(12, H - 12, (W - 24) * st.calib.progress, 5);
+    ctx.font = mono(10, 800);
+    ctx.fillText(st.calib.phase === "play" ? "1/2 PLAY NORMALLY" : "2/2 RAISE OPEN HAND, HOLD STILL", 12, H - 20);
+  }
   if (S.drag) {
     ctx.setLineDash([5, 4]); ctx.strokeStyle = css("--pink"); ctx.lineWidth = 2;
     ctx.strokeRect(X(S.drag.x0), Y(S.drag.y0), X(S.drag.x1) - X(S.drag.x0), Y(S.drag.y1) - Y(S.drag.y0)); ctx.setLineDash([]);
@@ -298,8 +305,10 @@ function renderChrome() {
   const c = $("conn");
   c.dataset.ok = String(fresh && S.wsOk);
   c.textContent = fresh && S.wsOk ? `Mac ${S.rtt != null ? Math.round(S.rtt) + " ms" : "linked"}` : "Not connected";
+  const cal = fresh && st ? st.calib : null;
   if (!fresh) setBanner("offline", token ? "Mac not responding · values held on the Mac" : "Not paired · scan the QR code on your Mac");
-  else if (state !== S.lastState || state === "engaged") {
+  else if (cal) setBanner("calib", cal.message);
+  else if (state !== S.lastState || state === "engaged" || S.lastState === "calib") {
     const text = {
       disarmed: "Disarmed · gestures cannot change audio",
       idle: "Armed · hold an open hand still in the zone",
@@ -308,7 +317,16 @@ function renderChrome() {
     }[state];
     setBanner(state, text + (st.midi_ok ? "" : " · MIDI ERROR ON MAC"));
   }
-  S.lastState = fresh ? state : "offline";
+  S.lastState = !fresh ? "offline" : cal ? "calib" : state;
+  const busy = !!cal && (cal.phase === "play" || cal.phase === "raise");
+  $("calib").textContent = busy ? "Cancel" : "Calibrate";
+  $("calib").disabled = !fresh;
+  const showPanel = !!cal && (cal.phase === "done" || cal.phase === "failed");
+  $("calib-panel").hidden = !showPanel;
+  if (showPanel) {
+    $("calib-text").textContent = cal.phase === "done" ? cal.summary : cal.message;
+    $("calib-apply").disabled = cal.phase !== "done";
+  }
   const armed = fresh && state !== "disarmed";
   const arm = $("arm");
   arm.dataset.armed = String(armed);
@@ -338,6 +356,12 @@ setInterval(renderChrome, 100);
 $("arm").onclick = () => cmd("toggle_arm");
 ["space", "reverb", "delay"].forEach((m) => ($("m-" + m).onclick = () => cmd("mode", m)));
 $("reset").onclick = () => cmd("reset_baseline");
+$("calib").onclick = () => {
+  const c = S.status && S.status.calib;
+  cmd(c && (c.phase === "play" || c.phase === "raise") ? "calibrate_cancel" : "calibrate_start");
+};
+$("calib-apply").onclick = () => cmd("calibrate_apply");
+$("calib-discard").onclick = () => cmd("calibrate_cancel");
 $("zone").onclick = () => {
   S.drawZone = !S.drawZone;
   $("zone").setAttribute("aria-pressed", String(S.drawZone));

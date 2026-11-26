@@ -53,6 +53,12 @@ body { font: 13px/1.4 var(--mono); -webkit-tap-highlight-color: transparent; ove
 .row { display: grid; gap: 6px; }
 .row.three { grid-template-columns: repeat(3, 1fr); }
 .row.four { grid-template-columns: repeat(4, 1fr); }
+.row.two { grid-template-columns: 1fr 1fr; }
+.calib-panel { border: 1px solid var(--gold); border-radius: 6px; padding: 8px; display: grid; gap: 8px; }
+.calib-panel pre { margin: 0; white-space: pre-wrap; font: 10.5px/1.45 var(--mono); color: var(--text); }
+#calib-apply { background: var(--gold); color: #1a0612; border-color: var(--gold); }
+.banner[data-s="calib"] { background: #2e2408; color: var(--gold); border-color: #7a6420; }
+.full { padding: 8px; color: var(--dim); }
 button {
   font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--text);
   background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 11px 4px;

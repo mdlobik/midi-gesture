@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
 from handfx import config as config_mod
 from handfx import theme
 from handfx.config import (
+    STATUS_EVENT_LABELS,
     ACTION_LABELS,
     ACTIONS,
     MODE_AXES,
@@ -364,6 +366,25 @@ class VideoView(QWidget):
 
         self._paint_axis_bars(p, r, st, live)
 
+        cal = snap.calibration
+        if cal:
+            res = cal.get("result")
+            if res is not None:
+                ra = res.area
+                p.setPen(QPen(QColor(theme.GOLD), 2, Qt.DashLine))
+                p.drawRect(QRectF(self._pt(r, ra.x0, ra.y0), self._pt(r, ra.x1, ra.y1)))
+                p.setFont(theme.mono(9, True))
+                p.setPen(QColor(theme.GOLD))
+                p.drawText(self._pt(r, ra.x0, ra.y0) + QPointF(6, 16), "SUGGESTED ZONE")
+            band = QRectF(r.left(), r.bottom() - 58, r.width(), 58)
+            p.fillRect(band, QColor(20, 7, 15, 225))
+            p.setPen(QColor(theme.GOLD) if cal["phase"] != "failed" else QColor("#ff8a94"))
+            p.setFont(theme.mono(11, True))
+            p.drawText(band.adjusted(14, 6, -14, -22), Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, cal["message"].upper())
+            bar = QRectF(band.left() + 14, band.bottom() - 16, band.width() - 28, 6)
+            p.fillRect(bar, theme.qcolor(theme.LINE))
+            p.fillRect(QRectF(bar.left(), bar.top(), bar.width() * cal["progress"], bar.height()), QColor(theme.GOLD))
+
         if self._drag is not None and self._drag_now is not None:
             p.setPen(QPen(theme.qcolor(theme.PINK), 2, Qt.DashLine))
             p.drawRect(QRectF(self._drag, self._drag_now).normalized())
@@ -507,10 +528,58 @@ class QRCodeView(QWidget):
                     p.fillRect(QRectF(x0 + c * cell, y0 + r * cell, cell, cell), dark)
 
 
+class TimelineView(QWidget):
+    """Replay result as coloured state bands, with suspicious engagements (red
+    triangles) and near misses (amber ticks) marked."""
+
+    COLORS = {"disarmed": "#3a2433", "idle": "#1f4a40", "dwell": "#ffb340", "engaged": "#ff2d3d"}
+
+    def __init__(self):
+        super().__init__()
+        self.report = None
+        self.setMinimumHeight(62)
+
+    def set_report(self, rep) -> None:
+        self.report = rep
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(4, 18, -4, -16)
+        p.fillRect(r, QColor(theme.PANEL))
+        rep = self.report
+        p.setFont(theme.mono(8))
+        if rep is None or rep.duration <= 0:
+            p.setPen(theme.qcolor(theme.TEXT_DIM))
+            p.drawText(r, Qt.AlignCenter, "Replay a recording to see its timeline")
+            return
+        X = lambda t: r.left() + r.width() * min(1.0, t / rep.duration)  # noqa: E731
+        for t0, t1, state in rep.timeline:
+            p.fillRect(QRectF(X(t0), r.top(), max(1.0, X(t1) - X(t0)), r.height()), QColor(self.COLORS.get(state, "#333")))
+        for t, _prog in rep.near_misses:
+            p.setPen(QPen(QColor("#ffb340"), 2))
+            p.drawLine(QPointF(X(t), r.top() - 6), QPointF(X(t), r.top()))
+        for e in rep.engagements:
+            if e.suspicious:
+                x = X(e.start)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#ff2d3d"))
+                p.drawPolygon(QPolygonF([QPointF(x, r.top() - 2), QPointF(x - 6, r.top() - 14), QPointF(x + 6, r.top() - 14)]))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(theme.qcolor(theme.TEXT_DIM))
+        mm = lambda t: f"{int(t // 60)}:{int(t % 60):02d}"  # noqa: E731
+        p.drawText(QRectF(r.left(), r.bottom() + 2, 80, 14), Qt.AlignLeft, "0:00")
+        p.drawText(QRectF(r.right() - 80, r.bottom() + 2, 80, 14), Qt.AlignRight, mm(rep.duration))
+        p.drawText(QRectF(r.left(), r.bottom() + 2, r.width(), 14), Qt.AlignCenter,
+                   "green armed · amber dwell · red LIVE · ▼ suspicious · | near miss")
+
+
 # ---------------------------------------------------------------- main window
 
 
 class MainWindow(QMainWindow):
+    replay_done = Signal(object)
     def __init__(self, cfg: AppConfig, engine_factory: Callable[[AppConfig, Callable], Engine], save_path=None):
         super().__init__()
         self.setWindowTitle("HandFX — hand-tracking MIDI effects controller")
@@ -518,6 +587,7 @@ class MainWindow(QMainWindow):
         self.save_path = save_path
         self.bridge = SnapshotBridge()
         self.bridge.ready.connect(self._on_snapshot)
+        self.replay_done.connect(self._on_replay_done)
         self.engine = engine_factory(cfg, self.bridge.push)
         self._last_snap: Snapshot | None = None
         self._learning: str | None = None
@@ -590,7 +660,32 @@ class MainWindow(QMainWindow):
         self.edit_btn.setCheckable(True)
         self.edit_btn.toggled.connect(self._toggle_edit)
         btns.addWidget(self.edit_btn)
+        self.calib_btn = QPushButton("CALIBRATE")
+        self.calib_btn.setToolTip("Play for 8 s, then raise your picking hand: HandFX suggests a zone and settings")
+        self.calib_btn.clicked.connect(self._calibrate_clicked)
+        btns.addWidget(self.calib_btn)
         side.addLayout(btns)
+
+        self.calib_panel = QFrame()
+        self.calib_panel.setObjectName("calib")
+        self.calib_panel.setStyleSheet(
+            f"QFrame#calib{{border:1px solid {theme.GOLD};border-radius:5px;background:{theme.PANEL}}}"
+        )
+        cp = QVBoxLayout(self.calib_panel)
+        self.calib_text = QLabel()
+        self.calib_text.setWordWrap(True)
+        self.calib_text.setFont(theme.mono(9))
+        cp.addWidget(self.calib_text)
+        cbtn = QHBoxLayout()
+        self.calib_apply = QPushButton("APPLY SUGGESTION")
+        self.calib_apply.clicked.connect(lambda: self.engine.post("calibrate_apply"))
+        discard = QPushButton("DISCARD")
+        discard.clicked.connect(lambda: self.engine.post("calibrate_cancel"))
+        cbtn.addWidget(self.calib_apply)
+        cbtn.addWidget(discard)
+        cp.addLayout(cbtn)
+        self.calib_panel.hide()
+        side.addWidget(self.calib_panel)
 
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -605,6 +700,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._scroll(self._tab_params()), "Parameters")
         tabs.addTab(self._scroll(self._tab_midi()), "MIDI")
         tabs.addTab(self._scroll(self._tab_phone()), "Phone")
+        tabs.addTab(self._tab_rehearsal(), "Rehearsal")
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(300)
         tabs.addTab(self.log, "Log")
@@ -630,14 +726,14 @@ class MainWindow(QMainWindow):
     def _get(self, path: str):
         obj = self.cfg
         for part in path.split("."):
-            obj = obj[part] if isinstance(obj, dict) else getattr(obj, part)
+            obj = _step(obj, part)
         return obj
 
     def _set(self, path: str, value) -> None:
         parts = path.split(".")
         obj = self.cfg
         for part in parts[:-1]:
-            obj = obj[part] if isinstance(obj, dict) else getattr(obj, part)
+            obj = _step(obj, part)
         setattr(obj, parts[-1], value)
         self._changed()
 
@@ -783,6 +879,41 @@ class MainWindow(QMainWindow):
         f.addRow("Max rate per CC", self._dspin("midi.max_rate_hz", 5, 200, 5, dec=0, suffix=" Hz"))
         f.addRow("", self._check("midi.feedback_enabled", "Accept host feedback (incoming CC on the output assignments updates values while not engaged)"))
         f.addRow("", self._check("midi.send_on_arm", "Send all four values when arming"))
+        f.addRow(QLabel("<b>Status to controller</b> — light MC8 LEDs / switch pages when HandFX changes state"))
+        so = QHBoxLayout()
+        self.status_combo = QComboBox()
+        self.status_combo.currentIndexChanged.connect(self._on_status_combo)
+        so.addWidget(self.status_combo, 1)
+        f.addRow("Controller output", so)
+        grid = QGridLayout()
+        for c_, h in enumerate(("Send", "Type", "Ch", "No.", "Value", "")):
+            grid.addWidget(QLabel(f"<small>{h}</small>"), 0, c_ + 1)
+        for row_, m in enumerate(self.cfg.midi.status_messages, start=1):
+            i = row_ - 1
+            grid.addWidget(QLabel(STATUS_EVENT_LABELS[m.event]), row_, 0)
+            grid.addWidget(self._check(f"midi.status_messages.{i}.enabled", ""), row_, 1)
+            kind = QComboBox()
+            for k, lab in (("cc", "CC"), ("note_on", "Note"), ("program_change", "PC")):
+                kind.addItem(lab, k)
+            kind.setCurrentIndex(max(0, kind.findData(m.kind)))
+            kind.currentIndexChanged.connect(lambda _i, kind=kind, i=i: self._set(f"midi.status_messages.{i}.kind", kind.currentData()))
+            grid.addWidget(kind, row_, 2)
+            grid.addWidget(self._ispin(f"midi.status_messages.{i}.channel", 1, 16), row_, 3)
+            grid.addWidget(self._ispin(f"midi.status_messages.{i}.number", 0, 127), row_, 4)
+            grid.addWidget(self._ispin(f"midi.status_messages.{i}.value", 0, 127, "Ignored for Program Change"), row_, 5)
+            test = QPushButton("TEST")
+            test.clicked.connect(lambda _=False, e=m.event: self.engine.post("status_test", e))
+            grid.addWidget(test, row_, 6)
+        f.addRow(grid)
+        hint = QLabel(
+            "Which message lights an MC8 LED or changes its page depends on how your MC8 is "
+            "programmed. See Morningstar's MIDI implementation for the messages it accepts, or "
+            "program a preset that reacts to these. The current state is re-sent when the "
+            "controller is plugged in."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color:{theme.TEXT_DIM}")
+        f.addRow(hint)
         f.addRow(QLabel("<b>Command bindings</b> — press Learn, then press the footswitch"))
         self.bind_labels = {}
         self.bind_learn = {}
@@ -842,6 +973,99 @@ class MainWindow(QMainWindow):
         v.addStretch(1)
         QTimer.singleShot(800, self._refresh_phone_urls)
         return w
+
+    def _tab_rehearsal(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel(
+            "Record a run-through as hand positions only (no video), then replay it with the "
+            "current settings to see where control would engage. Tip: record yourself just "
+            "<i>playing</i> a song. Replayed as armed the whole time, a good setup shows zero "
+            "engagements."
+        )
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        row = QHBoxLayout()
+        self.rec_btn = QPushButton("● RECORD REHEARSAL")
+        self.rec_btn.setCheckable(True)
+        self.rec_btn.clicked.connect(self._record_clicked)
+        row.addWidget(self.rec_btn)
+        self.rec_state = QLabel("")
+        self.rec_state.setFont(theme.mono(9))
+        row.addWidget(self.rec_state, 1)
+        v.addLayout(row)
+        row2 = QHBoxLayout()
+        self.rec_combo = QComboBox()
+        row2.addWidget(self.rec_combo, 1)
+        refresh = QPushButton("REFRESH")
+        refresh.clicked.connect(self._refresh_recordings)
+        row2.addWidget(refresh)
+        v.addLayout(row2)
+        row3 = QHBoxLayout()
+        self.replay_always = QCheckBox("Treat as armed the whole time (stress test)")
+        self.replay_always.setChecked(True)
+        row3.addWidget(self.replay_always, 1)
+        self.replay_btn = QPushButton("REPLAY WITH CURRENT SETTINGS")
+        self.replay_btn.clicked.connect(self._replay_clicked)
+        row3.addWidget(self.replay_btn)
+        v.addLayout(row3)
+        self.timeline = TimelineView()
+        v.addWidget(self.timeline)
+        self.replay_text = QPlainTextEdit(readOnly=True)
+        self.replay_text.setFont(theme.mono(9))
+        v.addWidget(self.replay_text, 1)
+        self._refresh_recordings()
+        return w
+
+    def _refresh_recordings(self, select: str | None = None) -> None:
+        from handfx.rehearsal import list_recordings
+
+        self.rec_combo.clear()
+        for path in list_recordings():
+            self.rec_combo.addItem(path.name, str(path))
+        if select:
+            self.rec_combo.setCurrentIndex(max(0, self.rec_combo.findData(select)))
+
+    def _record_clicked(self, on: bool) -> None:
+        self.engine.post("record_start" if on else "record_stop")
+
+    def _replay_clicked(self) -> None:
+        path = self.rec_combo.currentData()
+        if not path:
+            self.replay_text.setPlainText("No recording selected. Record a rehearsal first.")
+            return
+        self.replay_btn.setEnabled(False)
+        self.replay_text.setPlainText("Replaying…")
+        cfg = self.cfg.copy()
+        armed = "always" if self.replay_always.isChecked() else "as_recorded"
+
+        def work():
+            from pathlib import Path
+
+            from handfx.rehearsal import load, replay
+
+            try:
+                rep = replay(load(Path(path)), cfg.control, cfg.camera.swap_handedness, armed)
+            except Exception as exc:
+                rep = exc
+            self.replay_done.emit(rep)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_replay_done(self, rep) -> None:
+        self.replay_btn.setEnabled(True)
+        if isinstance(rep, Exception):
+            self.replay_text.setPlainText(f"Could not replay: {rep}")
+            return
+        self.timeline.set_report(rep)
+        self.replay_text.setPlainText(rep.summary())
+
+    def _calibrate_clicked(self) -> None:
+        snap = self._last_snap
+        if snap is not None and snap.calibration and snap.calibration["phase"] in ("play", "raise"):
+            self.engine.post("calibrate_cancel")
+        else:
+            self.engine.post("calibrate_start")
 
     def _phone_link(self):
         return getattr(self.engine, "phone", None)
@@ -909,7 +1133,27 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing = False
 
+    def _refresh_status_ports(self) -> None:
+        midi = getattr(self.engine, "midi", None)
+        names = midi.list_outputs() if midi is not None and hasattr(midi, "list_outputs") else []
+        want = self.cfg.midi.status_output
+        self._syncing = True
+        self.status_combo.clear()
+        self.status_combo.addItem("(none)", "")
+        for n in names:
+            self.status_combo.addItem(n, n)
+        if want and want not in names:
+            self.status_combo.addItem(f"{want} (not connected)", want)
+        self.status_combo.setCurrentIndex(max(0, self.status_combo.findData(want)))
+        self._syncing = False
+
+    def _on_status_combo(self, i: int) -> None:
+        if self._syncing or i < 0:
+            return
+        self._set("midi.status_output", self.status_combo.itemData(i) or "")
+
     def _refresh_ports(self) -> None:
+        self._refresh_status_ports()
         names = []
         midi = getattr(self.engine, "midi", None)
         if midi is not None:
@@ -972,6 +1216,37 @@ class MainWindow(QMainWindow):
             self.log.appendPlainText(line)
         for line in midi_in:
             self.log.appendPlainText("MIDI in  " + line)
+        if snap.calibration_applied is not None:
+            from handfx.calibrate import apply_result
+
+            apply_result(self.cfg, snap.calibration_applied)
+            self._sync_widgets()
+            self._changed()
+            self.log.appendPlainText("Calibration applied:\n" + snap.calibration_applied.describe())
+        cal = snap.calibration
+        busy = bool(cal) and cal["phase"] in ("play", "raise")
+        self.calib_btn.setText("CANCEL CALIBRATION" if busy else "CALIBRATE")
+        if cal and cal["phase"] in ("done", "failed"):
+            self.calib_text.setText(
+                ("<b>Suggested settings</b> (dashed gold zone on the preview)<br>" + cal["summary"].replace("\n", "<br>"))
+                if cal["phase"] == "done"
+                else f"<b>Calibration failed</b><br>{cal['message']}"
+            )
+            self.calib_apply.setEnabled(cal["phase"] == "done")
+            self.calib_panel.show()
+        else:
+            self.calib_panel.hide()
+        if hasattr(self, "rec_btn"):
+            rec = snap.recording
+            if self.rec_btn.isChecked() != (rec is not None):
+                self.rec_btn.setChecked(rec is not None)
+            self.rec_btn.setText("■ STOP RECORDING" if rec else "● RECORD REHEARSAL")
+            if rec:
+                sec = rec["seconds"]
+                self.rec_state.setText(f"recording {int(sec // 60)}:{int(sec % 60):02d} · landmarks only")
+            elif snap.recording_saved:
+                self.rec_state.setText("saved")
+                self._refresh_recordings(select=snap.recording_saved)
         if snap.area_update is not None:
             self.cfg.control.area = snap.area_update
             self._sync_widgets()
@@ -1072,6 +1347,14 @@ class MainWindow(QMainWindow):
         self.engine.stop()
         self.save()
         super().closeEvent(e)
+
+
+def _step(obj, part: str):
+    if isinstance(obj, dict):
+        return obj[part]
+    if isinstance(obj, list):
+        return obj[int(part)]
+    return getattr(obj, part)
 
 
 def _set_prop(w: QWidget, name: str, value: bool) -> None:

@@ -48,6 +48,27 @@ The keys only work while the HandFX window has focus. During a show, use MC8 bin
 
 **The screen.** A dark neon HUD. The banner shows the state, and its colours are kept separate from the pink accent so LIVE can never be mistaken: dusty mauve DISARMED, mint ARMED, amber ENGAGING, solid red ● LIVE. The mirrored preview shows the zone as corner brackets, the release band and line, your tracked hand as a glowing skeleton (ignored hands faint), a gold line from the neutral point to your palm, and X/Y slider bars along the frame edges for the current mode. Four ring gauges show the outgoing CC values; the ones the current mode moves carry an X or Y tag and turn red while LIVE.
 
+### Calibration, rehearsal check and controller status
+
+* **Calibrate** (button next to Draw zone, also on the phone):
+  1. Play normally for 8 seconds.
+  2. Raise your picking hand open above the guitar and hold it still.
+
+  HandFX then suggests a setup and shows it as a dashed gold zone, with the reasons. Nothing changes until you press **Apply**.
+  * The zone, placed so its release line sits just above the highest point your picking hand reaches while playing, and clear of your fretting hand.
+  * Whether the camera labels your hands the wrong way round.
+  * Whether "open" should require all 5 digits.
+  * A minimum hand size, and a stillness limit that matches how steady your raised hand is.
+* **Rehearsal recorder** (Rehearsal tab): record a run-through as hand positions only (no video, about 1 MB per minute), then replay it with the current settings. The timeline and report show:
+  * every engagement
+  * near misses, where the dwell got past half
+  * suspicious engagements: short and motionless, or happening while you were just playing
+
+  Record yourself simply *playing* a song with HandFX disarmed. Replayed as "armed the whole time", a good setup shows zero engagements. Change a setting and replay again in seconds. Command line: `python -m handfx.rehearsal replay <file>`.
+* **Status to your controller** (MIDI tab): HandFX can send a message of your choice when it becomes Armed, Disarmed, LIVE or Released, or changes mode. Use it to light MC8 switch LEDs or change its page, so you know you're LIVE without looking at a screen.
+  * Every message starts disabled and is fully configurable, with a **Test** button for each.
+  * The current state is re-sent whenever the controller is plugged in.
+
 ### How the interaction is made reliable
 
 * **Engaging takes intent.** The hand must be the selected hand (left or right), at least a minimum size (so audience hands are ignored), have at least 4 of 5 digits extended, be inside the zone, and be *still* for the whole dwell time. A pick grip, a strum, or an open hand sweeping through the zone does not engage.
@@ -102,7 +123,7 @@ handfx/
 
 ## What has and hasn't been verified
 
-**Automated, run in a Linux container (114 tests, `./test.command`; the phone-link tests are listed in [docs/PHONE.md](docs/PHONE.md)):**
+**Automated, run in a Linux container (130 tests, `./test.command`; the phone-link tests are listed in [docs/PHONE.md](docs/PHONE.md)):**
 
 * **State machine (55 tests):**
   * accidental activation (sweeps, strumming, wrong hand, tiny hands, arming with an open hand)

@@ -27,6 +27,7 @@ MAX_HANDS = 4
 N_LANDMARKS = 21
 COMMANDS = {
     "arm", "disarm", "toggle_arm", "mode", "mode_next", "reset_baseline", "set_area",
+    "calibrate_start", "calibrate_cancel", "calibrate_apply",
 }  # fmt: skip
 
 
@@ -130,4 +131,9 @@ def status_message(snap, cfg) -> dict:
         "midi_ok": not snap.midi_msg,
         "midi_msg": snap.midi_msg,
         "events": snap.log[-4:],
+        "calib": (
+            {k: snap.calibration[k] for k in ("phase", "progress", "message", "summary")}
+            if snap.calibration
+            else None
+        ),
     }
