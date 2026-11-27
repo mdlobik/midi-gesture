@@ -106,6 +106,7 @@ class Controller:
         self._speed = 0.0
         self._vy = 0.0
         self._resync = True
+        self._frame_dt = 1 / 30  # typical interval between sightings (adapts to slow tracking)
         # dwell
         self._dwell_start = 0.0
         self._last_ready = 0.0
@@ -181,9 +182,13 @@ class Controller:
 
         if h is not None:
             gap = (t - self._t) if self._t is not None else math.inf
-            if gap > cfg.resync_gap_s:
+            # a "gap" is relative to the tracking rate: at 7 fps every frame is
+            # 140 ms apart, which must not count as losing the hand
+            if gap > max(cfg.resync_gap_s, 2.5 * self._frame_dt):
                 self._filter.reset()
                 self._resync = True
+            if gap < 0.5:
+                self._frame_dt = 0.9 * self._frame_dt + 0.1 * gap
             prev = self._pos
             pos = self._filter(t, h.pos)
             if prev is not None and not self._resync and gap > 0:

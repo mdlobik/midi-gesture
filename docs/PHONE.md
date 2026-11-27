@@ -1,5 +1,14 @@
 # Phone camera (Android)
 
+> **No laptop with you?** Open the standalone app at
+> **https://mdlobik.github.io/midi-gesture/** (after GitHub Pages is switched on, see below).
+> It runs the same gesture logic on the phone, so you can try the gestures and set up the zone.
+> It sends **no MIDI**; that needs HandFX on your Mac.
+>
+> Switch on GitHub Pages once: repo **Settings → Pages → Build and deployment → Deploy from a branch**,
+> choose branch `claude/webcam-hand-tracking-midi-oadg5s` and folder **/docs**, then **Save**. It goes live in about a minute.
+> `python tools/build_pages.py` regenerates `docs/phone/` from `handfx/web/`, and a test fails if they drift apart.
+
 Your Samsung can be HandFX's camera. The phone runs the hand tracking itself and shows the full HUD. It sends only **hand landmarks** (21 points per hand, about 30 times a second) to HandFX on your Mac over local Wi-Fi. HandFX applies the same tested gesture rules and sends the MIDI to Ableton or Gig Performer.
 
 **Video never leaves the phone.**

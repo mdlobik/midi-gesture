@@ -25,6 +25,8 @@ Then connect it to your host as described in **[docs/HOST_SETUP.md](docs/HOST_SE
 
 Your Samsung can be the camera instead of the MacBook's webcam. The phone runs hand tracking on its own GPU and shows the full HUD. It sends only hand landmarks, never video, to HandFX on the Mac over local Wi-Fi. The Mac then applies the same gesture rules and sends the MIDI.
 
+No laptop handy? The same app runs **standalone** from GitHub Pages: gestures, HUD and zone drawing, but no MIDI. See the top of docs/PHONE.md.
+
 Setup takes a minute from the Mac's **Phone** tab, which shows two QR codes. Steps and stage tips are in **[docs/PHONE.md](docs/PHONE.md)**.
 
 ## Using it

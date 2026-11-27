@@ -1,6 +1,16 @@
 // HandFX phone app: camera + on-device hand tracking, landmarks to the Mac over
 // a secure WebSocket, HUD from the Mac's status. Video never leaves the phone.
-import { FilesetResolver, HandLandmarker } from "/mp/vision_bundle.mjs";
+//
+// Standalone mode (window.HANDFX.standalone, used by the GitHub Pages build):
+// no Mac. The same gesture logic runs on the phone (controller.js, a tested
+// port of the Python state machine) so you can try and tune the gestures;
+// no MIDI is sent.
+import { Controller, observe, uToCc, defaultControl, defaultParams, PARAMS as P_IDS } from "./controller.js";
+
+const CONF = window.HANDFX || {};
+const STANDALONE = !!CONF.standalone;
+const ASSETS = CONF.assets || "/mp";
+const MODEL = CONF.model || "/mp/hand_landmarker.task";
 
 const $ = (id) => document.getElementById(id);
 const PARAMS = [
@@ -40,8 +50,60 @@ function log(msg) {
   $("log").textContent = lines.join("  ·  ");
 }
 
+// ---------------------------------------------------------------- standalone (no Mac)
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("handfx." + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("handfx." + k, JSON.stringify(v)); } catch { /* private mode */ } },
+};
+let local = null;
+const localParams = defaultParams();
+if (STANDALONE) {
+  const control = { ...defaultControl(), area: store.get("area", defaultControl().area), hand: store.get("hand", "Right") };
+  const base = Object.fromEntries(P_IDS.map((p) => [p, localParams[p].baseline]));
+  local = new Controller(control, store.get("values", base), store.get("mode", "space"), 3 / 4);
+  let saveAt = 0;
+  local.save = () => {
+    const now = performance.now();
+    if (now - saveAt < 1000) return;
+    saveAt = now;
+    store.set("values", local.values); store.set("mode", local.mode);
+  };
+}
+function localCommand(c, arg) {
+  if (c === "toggle_arm") local.armed ? local.disarm() : local.arm();
+  else if (c === "mode") local.setMode(arg);
+  else if (c === "reset_baseline") local.resetValues(Object.fromEntries(P_IDS.map((p) => [p, localParams[p].baseline])));
+  else if (c === "set_area") { local.cfg.area = arg; store.set("area", arg); }
+}
+function localStep(res, v, ts) {
+  const aspect = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 3 / 4;
+  local.aspect = aspect;
+  const raw = res.landmarks.map((lm, i) => [
+    res.handedness?.[i]?.[0]?.categoryName ?? "?",
+    res.handedness?.[i]?.[0]?.score ?? 0,
+    lm.map((p) => [1 - p.x, p.y, p.z]),
+    (res.worldLandmarks?.[i] ?? lm).map((p) => [p.x, p.y, p.z]),
+  ]);
+  const st = local.update(ts / 1000, observe(raw, aspect, false));
+  local.save();
+  const c = local.cfg;
+  onStatus({
+    type: "status", state: st.state, mode: st.mode, values: st.values,
+    ccs: Object.fromEntries(P_IDS.map((p) => [p, uToCc(st.values[p], localParams[p])])),
+    dwell: st.dwell, holding: st.holding, latched: st.latched, in_band: st.in_band, selected: st.selected,
+    pos: st.pos, anchor: st.anchor, area: c.area, exit_margin: c.exit_margin, side_margin: c.side_margin, hand: c.hand,
+    params: Object.fromEntries(P_IDS.map((p) => [p, { cc: localParams[p].cc, ch: localParams[p].channel }])),
+    midi_ok: true, events: st.events, calib: null,
+  });
+}
+
 // ---------------------------------------------------------------- websocket
 function connect() {
+  if (STANDALONE) {
+    S.wsOk = true;
+    log("Standalone: gestures run on this phone · no MIDI without HandFX on your Mac");
+    return;
+  }
   if (!token) {
     setBanner("offline", "Not paired · scan the QR code on your Mac");
     return;
@@ -76,8 +138,11 @@ function deviceName() {
 function send(obj) {
   if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify(obj));
 }
-function cmd(c, arg) { send({ type: "cmd", cmd: c, arg }); }
-setInterval(() => send({ type: "ping", t: performance.now() }), 1000);
+function cmd(c, arg) {
+  if (STANDALONE) localCommand(c, arg);
+  else send({ type: "cmd", cmd: c, arg });
+}
+if (!STANDALONE) setInterval(() => send({ type: "ping", t: performance.now() }), 1000);
 
 // ---------------------------------------------------------------- status from the Mac
 function onStatus(m) {
@@ -107,9 +172,10 @@ function stopCamera() {
   S.stream = null;
 }
 async function createLandmarker() {
-  const files = await FilesetResolver.forVisionTasks("/mp/wasm");
+  const { FilesetResolver, HandLandmarker } = await import(ASSETS + "/vision_bundle.mjs");
+  const files = await FilesetResolver.forVisionTasks(ASSETS + "/wasm");
   const make = (delegate) => HandLandmarker.createFromOptions(files, {
-    baseOptions: { modelAssetPath: "/mp/hand_landmarker.task", delegate },
+    baseOptions: { modelAssetPath: MODEL, delegate },
     runningMode: "VIDEO", numHands: 2,
     minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
   });
@@ -131,8 +197,9 @@ function track() {
     S.result = res;
     const dt = ts - S.lastDet; S.lastDet = ts;
     if (dt > 0 && dt < 1000) S.fps = S.fps ? S.fps * 0.9 + (1000 / dt) * 0.1 : 1000 / dt;
+    if (STANDALONE) localStep(res, v, ts);
     // drop frames rather than queue them if Wi-Fi is slow (keeps latency low)
-    if (S.ws && S.ws.readyState === 1 && S.ws.bufferedAmount < 24000) {
+    else if (S.ws && S.ws.readyState === 1 && S.ws.bufferedAmount < 24000) {
       const hands = res.landmarks.map((lm, i) => ({
         label: res.handedness?.[i]?.[0]?.categoryName ?? "?",
         score: r4(res.handedness?.[i]?.[0]?.score ?? 0),
@@ -304,9 +371,12 @@ function renderChrome() {
   const st = S.status, fresh = statusFresh(), state = stateName();
   const c = $("conn");
   c.dataset.ok = String(fresh && S.wsOk);
-  c.textContent = fresh && S.wsOk ? `Mac ${S.rtt != null ? Math.round(S.rtt) + " ms" : "linked"}` : "Not connected";
+  c.textContent = STANDALONE ? "Standalone · no MIDI"
+    : fresh && S.wsOk ? `Mac ${S.rtt != null ? Math.round(S.rtt) + " ms" : "linked"}` : "Not connected";
+  if (STANDALONE) c.dataset.ok = "true";
   const cal = fresh && st ? st.calib : null;
-  if (!fresh) setBanner("offline", token ? "Mac not responding · values held on the Mac" : "Not paired · scan the QR code on your Mac");
+  if (!fresh && STANDALONE) setBanner("disarmed", S.running ? "Point the camera at yourself" : "Tap Start camera");
+  else if (!fresh) setBanner("offline", token ? "Mac not responding · values held on the Mac" : "Not paired · scan the QR code on your Mac");
   else if (cal) setBanner("calib", cal.message);
   else if (state !== S.lastState || state === "engaged" || S.lastState === "calib") {
     const text = {
@@ -319,7 +389,7 @@ function renderChrome() {
   }
   S.lastState = !fresh ? "offline" : cal ? "calib" : state;
   const busy = !!cal && (cal.phase === "play" || cal.phase === "raise");
-  $("calib").textContent = busy ? "Cancel" : "Calibrate";
+  $("calib").textContent = STANDALONE ? `Hand: ${local.cfg.hand}` : busy ? "Cancel" : "Calibrate";
   $("calib").disabled = !fresh;
   const showPanel = !!cal && (cal.phase === "done" || cal.phase === "failed");
   $("calib-panel").hidden = !showPanel;
@@ -344,7 +414,9 @@ function renderChrome() {
     el.querySelector(".val").textContent = cc;
     el.querySelector(".cc").textContent = `CC${p.cc} CH${p.ch}`;
   });
-  $("meta").textContent = `${S.fps ? Math.round(S.fps) : "—"} fps tracking · ${S.rtt != null ? Math.round(S.rtt) : "—"} ms round trip`;
+  $("meta").textContent = STANDALONE
+    ? `${S.fps ? Math.round(S.fps) : "—"} fps tracking · standalone, nothing leaves this phone`
+    : `${S.fps ? Math.round(S.fps) : "—"} fps tracking · ${S.rtt != null ? Math.round(S.rtt) : "—"} ms round trip`;
 }
 function setBanner(state, text) {
   const b = $("banner");
@@ -357,6 +429,12 @@ $("arm").onclick = () => cmd("toggle_arm");
 ["space", "reverb", "delay"].forEach((m) => ($("m-" + m).onclick = () => cmd("mode", m)));
 $("reset").onclick = () => cmd("reset_baseline");
 $("calib").onclick = () => {
+  if (STANDALONE) {  // no calibration without the Mac; this button picks the controlling hand
+    local.cfg.hand = local.cfg.hand === "Right" ? "Left" : "Right";
+    store.set("hand", local.cfg.hand);
+    log(`Controlling hand: ${local.cfg.hand}`);
+    return;
+  }
   const c = S.status && S.status.calib;
   cmd(c && (c.phase === "play" || c.phase === "raise") ? "calibrate_cancel" : "calibrate_start");
 };
@@ -414,7 +492,7 @@ document.addEventListener("visibilitychange", () => {
 $("start-btn").onclick = async () => {
   const msg = $("start-msg");
   if (!window.isSecureContext || !navigator.mediaDevices) {
-    msg.textContent = "Camera needs HTTPS. Open the setup page shown on your Mac and install the HandFX certificate.";
+    msg.textContent = STANDALONE ? "Camera needs a secure (https) page." : "Camera needs HTTPS. Open the setup page shown on your Mac and install the HandFX certificate.";
     return;
   }
   $("start-btn").disabled = true;
@@ -436,6 +514,6 @@ $("start-btn").onclick = async () => {
 };
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register("/sw.js").catch(() => { /* untrusted cert: works without offline cache */ });
+  navigator.serviceWorker.register("sw.js").catch(() => { /* untrusted cert: works without offline cache */ });
 }
 connect();

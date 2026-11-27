@@ -81,7 +81,8 @@ def test_phone_app_tracks_and_drives_the_mac_engine(tmp_path, monkeypatch):
     assert r.returncode == 0, r.stderr[-2000:]
     page = json.loads(r.stdout.splitlines()[0])
     assert page["startHidden"], page
-    assert page["banner"].startswith("Armed"), page  # arm tapped on the phone reached the Mac
+    # arm tapped on the phone reached the Mac (and the still open hand may already be engaging)
+    assert page["banner"].startswith(("Armed", "Engaging", "● LIVE")), page
     assert page["conn"].startswith("Mac"), page
 
     with_hands = [sn for sn in snaps if len(sn.draw) == 2]
@@ -89,4 +90,4 @@ def test_phone_app_tracks_and_drives_the_mac_engine(tmp_path, monkeypatch):
     last = with_hands[-1]
     labels = {lbl: sum(p[1] for p in pts) / 21 for lbl, pts in last.draw}
     assert labels["Right"] < labels["Left"]  # her right hand is the raised one
-    assert last.status.state in (State.IDLE, State.DWELL)
+    assert last.status.state in (State.IDLE, State.DWELL, State.ENGAGED)

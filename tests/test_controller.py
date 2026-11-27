@@ -447,3 +447,24 @@ def test_value_rate_limit_spreads_fast_motion():
     assert max_step(s.trace) <= 2.0 * DT + 1e-9
     s.hold(0.6, lambda: [open_hand(0.7, 0.3)])
     assert s.v["reverb_mix"] > 0.9  # ...but it still gets there
+
+
+@pytest.mark.parametrize("fps", [7, 10, 15])
+def test_slow_tracking_still_engages_and_bridges(fps):
+    """A slow phone or busy Mac may track at 7-15 fps: frames that far apart
+    must not count as losing the hand."""
+    c = ControlConfig(area=AREA)
+    ctl = Controller(c, {p: 0.5 for p in PARAMS}, aspect=1.0)
+    ctl.arm()
+    t, dt = 0.0, 1 / fps
+    for _ in range(int(0.3 * fps)):
+        t += dt
+        ctl.update(t, [pick_hand(0.6, 0.8)])
+    for _ in range(int(1.5 * fps)):
+        t += dt
+        st = ctl.update(t, [open_hand(0.6, 0.3)])
+    assert st.state == State.ENGAGED
+    for i in range(int(0.6 * fps)):
+        t += dt
+        st = ctl.update(t, [open_hand(0.6 + 0.2 * i / (0.6 * fps), 0.3)])
+    assert st.values["reverb_mix"] > 0.6
